@@ -1,14 +1,22 @@
 package main
+
 import (
-	"fmt"
+	"bufio"
 	"flag"
-	"path/filepath"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
-	"bufio"
+	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
+
+type Ch struct {
+	c int
+	p string
+}
 
 func processFiles (path string,subString string) int {
 	file, err := os.Open(path)
@@ -27,13 +35,25 @@ func processFiles (path string,subString string) int {
 			}
 		}
 	}
+	
 	return counter
 }
 
+func logger(ch <- chan Ch, pattern string) {
+	fmt.Println("Waiting for message")
+
+	for msg := range ch {
+		fmt.Printf("%s Patterns found in %s is %d \n\n", pattern, msg.p, msg.c)
+	}
+}
+
 func main() {
+	wg := sync.WaitGroup{}
 	pattern:= flag.String("pattern", "Error", "Pattern to scrape in the logs")
 	directoryPth:= flag.String("path","./logs","path of the log directory to be scraped")
 	flag.Parse()
+	time_start:= time.Now()
+	printMessage := make(chan Ch, 1)
 
 	rootDir:=*directoryPth
 	err:=filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, err error) error {
@@ -42,15 +62,29 @@ func main() {
 				return err
 			}
 			if (!d.IsDir()) {
-				err:=processFiles(path,*pattern)
-				fmt.Printf("%s Patterns found in %s is %d \n\n", *pattern, path, err)
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					var c = processFiles(path,*pattern)
+					printMessage <- Ch{ c: c, p: path}
+					//fmt.Printf("%s Patterns found in %s is %d \n\n", *pattern, path, c)
+				}()
 				return nil
 			}
 			return nil
 	})
 
+	go logger(printMessage, *pattern)
+
 	if err != nil {
 		log.Fatal(err)
 	}
+	wg.Wait()
+	close(printMessage)
+	
+
+	diff:=time.Since(time_start)
+
+	fmt.Printf("Total time taken is %fs",  float64(diff.Seconds()))
 	
 }
