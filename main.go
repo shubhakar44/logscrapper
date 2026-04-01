@@ -21,9 +21,10 @@ type FileStates struct {
 	err          error
 }
 
+// Function to process a single file and count occurrences of the specified pattern
 func processFiles(path string, subString string) FileStates {
 	file, err := os.Open(path)
-	counter := 0
+	patternFound := 0
 	if err != nil {
 		fmt.Printf("Error occured while %s", path)
 		return FileStates{patternCount: 0, path: "", err: err}
@@ -34,14 +35,15 @@ func processFiles(path string, subString string) FileStates {
 		line := scanner.Text()
 		if len(line) > 0 {
 			if strings.Contains(line, subString) {
-				counter += 1
+				patternFound += 1
 			}
 		}
 	}
 
-	return FileStates{patternCount: counter, path: path, err: nil}
+	return FileStates{patternCount: patternFound, path: path, err: nil}
 }
 
+// Worker function to process files from the job queue and send results to the result channel
 func worker(jobQueue <-chan string, resultChan chan<- FileStates, wg *sync.WaitGroup, pattern string, ctx context.Context) {
 	defer wg.Done()
 	for job := range jobQueue {
@@ -55,23 +57,35 @@ func worker(jobQueue <-chan string, resultChan chan<- FileStates, wg *sync.WaitG
 }
 
 func main() {
+	// WaitGroups to synchronize worker and logger goroutines
 	wg := sync.WaitGroup{}
 	logWg := sync.WaitGroup{}
+	
+	// Define command-line flags
 	pattern := flag.String("pattern", "Error", "Pattern to scrape in the logs")
 	directoryPath := flag.String("path", "./logs", "path of the log directory to be scraped")
-	flag.Parse()
-	timeStart := time.Now()
-	jobQueue := make(chan string, 10)
-	resultChannel := make(chan FileStates, 1000)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 
+	// Channels for job distribution and result collection
+	jobQueue := make(chan string, 10)
+	resultChannel := make(chan FileStates, 100)
+
+	// Context to handle graceful shutdown on interrupt signal
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	
+	flag.Parse()
+	defer stop()
+	
+	timeStart := time.Now()
+
+	// Start worker goroutines
 	for w := 1; w <= runtime.NumCPU(); w++ {
 		wg.Add(1)
 		go worker(jobQueue, resultChannel, &wg, *pattern, ctx)
 	}
 
 	rootDir := *directoryPath
+
+	// Walk through the directory and send file paths to the job queue
 	go func() {
 		err := filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -93,6 +107,8 @@ func main() {
 
 
 	logWg.Add(1)
+
+	// Logger goroutine to print results as they come in
 	go func() {
 		defer logWg.Done()
 		for msg := range resultChannel {
